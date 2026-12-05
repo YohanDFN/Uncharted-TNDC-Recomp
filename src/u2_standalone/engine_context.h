@@ -203,17 +203,11 @@ public:
                     auto prep = std::make_shared<TemplePreview::PreparedLevel>();
                     const bool ok = TemplePreview::prepare_level("menu-temple", prep.get());
                     m_job_system.enqueue_main_thread([this, prep, ok]() {
-                        m_async_level_loading = false;
-                        m_async_target_level.clear();
-                        if (ok && m_temple_preview.commit_prepared_level(m_renderer, std::move(*prep))) {
-                            if (!m_title_preview.load(m_renderer)) {
-                                native_log("[U2 Native Title] original logo unavailable; keeping geometry preview.\n");
-                            }
-                            if (!m_video_playing) {
-                                start_music_for_level("menu-temple");
-                            }
-                            native_log("[U2 Native Boot] menu-temple ready (main-menu/menu active)\n");
+                        if (ok) {
+                            m_pending_boot_menu = prep;
                         } else {
+                            m_async_level_loading = false;
+                            m_async_target_level.clear();
                             native_log("[U2 Native Boot] Async menu-temple load failed.\n");
                         }
                     });
@@ -635,6 +629,19 @@ public:
             update_audio();
             if (m_video_playing) {
                 update_movie(dt);
+            } else if (m_pending_boot_menu) {
+                auto prep = std::move(m_pending_boot_menu);
+                m_async_level_loading = false;
+                m_async_target_level.clear();
+                if (m_temple_preview.commit_prepared_level(m_renderer, std::move(*prep))) {
+                    if (!m_title_preview.load(m_renderer)) {
+                        native_log("[U2 Native Title] original logo unavailable; keeping geometry preview.\n");
+                    }
+                    start_music_for_level("menu-temple");
+                    native_log("[U2 Native Boot] menu-temple ready (main-menu/menu active)\n");
+                } else {
+                    native_log("[U2 Native Boot] Async menu-temple commit failed.\n");
+                }
             } else if (m_temple_preview.ready() && !m_title_visible) {
                 const bool *keys = SDL_GetKeyboardState(nullptr);
                 float fwd = (keys[SDL_SCANCODE_W] || keys[SDL_SCANCODE_UP] ? 1.0f : 0.0f) -
@@ -1380,29 +1387,37 @@ private:
         }
         SDL_UpdateTexture(m_video_texture, nullptr, m_video_rgba.data(), m_video_decoder.width() * 4);
         m_video_accum_sec = 0.0;
+        m_video_start_ticks = SDL_GetTicks();
+        m_video_frames_shown = 1;
         m_video_playing = true;
         const char *movie_audio = (audio_override && audio_override[0])
             ? audio_override
             : u2::engine::u2_native_ResolveMovieAudioPath(path.c_str());
         if (movie_audio) {
             start_music(movie_audio, false);
+            m_video_start_ticks = SDL_GetTicks();
         }
         native_log("[U2 Native Video] playing '" + path + "' (" + std::to_string(m_video_decoder.width()) + "x" +
                    std::to_string(m_video_decoder.height()) + " @ " + std::to_string(int(m_video_decoder.fps())) + " fps)\n");
         return true;
     }
 
-    void update_movie(float dt_sec) {
+    void update_movie(float /*dt_sec*/) {
         if (!m_video_playing || !m_video_texture) return;
-        const double step = 1.0 / std::max(1.0, m_video_decoder.fps());
-        m_video_accum_sec += double(dt_sec);
-        while (m_video_accum_sec >= step) {
-            m_video_accum_sec -= step;
+        const double fps = std::max(1.0, m_video_decoder.fps());
+        const double elapsed_sec = double(SDL_GetTicks() - m_video_start_ticks) * 0.001;
+        const uint64_t target_frames = 1ull + uint64_t(std::max(0.0, elapsed_sec) * fps);
+        bool updated = false;
+        while (m_video_frames_shown < target_frames) {
             if (!m_video_decoder.next_frame(m_video_rgba)) {
                 native_log("[U2 Native Video] playback finished\n");
                 stop_movie(true);
                 return;
             }
+            ++m_video_frames_shown;
+            updated = true;
+        }
+        if (updated) {
             SDL_UpdateTexture(m_video_texture, nullptr, m_video_rgba.data(), m_video_decoder.width() * 4);
         }
     }
@@ -1505,8 +1520,11 @@ private:
     std::vector<uint8_t> m_video_rgba;
     bool m_video_playing{false};
     double m_video_accum_sec{0.0};
+    uint64_t m_video_start_ticks{0};
+    uint64_t m_video_frames_shown{0};
     bool m_async_level_loading{false};
     std::string m_async_target_level;
+    std::shared_ptr<TemplePreview::PreparedLevel> m_pending_boot_menu;
     TemplePreview m_temple_preview;
     TitlePreview m_title_preview;
     U2NativeTaskSession m_task_session;
