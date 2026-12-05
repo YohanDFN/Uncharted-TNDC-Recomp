@@ -374,7 +374,9 @@ public:
                 });
         };
         init_museum_scene_if_needed();
-        start_music_for_level(active_level);
+        if (!m_video_playing && !m_async_level_loading) {
+            start_music_for_level(active_level);
+        }
         if (const char *movie_env = std::getenv("BB_NATIVE_MOVIE")) {
             if (*movie_env) start_movie(movie_env);
         }
@@ -1415,8 +1417,10 @@ private:
         }
         m_video_decoder.close();
         m_video_rgba.clear();
-        if (was_playing && restore_level_music && !m_active_level_name.empty()) {
+        if (was_playing && restore_level_music && !m_async_level_loading && !m_active_level_name.empty()) {
             start_music_for_level(m_active_level_name);
+        } else if (was_playing && m_async_level_loading) {
+            stop_audio();
         }
     }
 
