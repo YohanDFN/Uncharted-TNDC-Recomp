@@ -18,11 +18,13 @@
 #include "../src/u2_engine/u2_engine.h"
 #include "../src/u2_engine/job_system.h"
 #include "png_loader.h"
+#include "boot_screen.h"
 #include "temple_preview.h"
 #include "title_preview.h"
 #include "vulkan_sdl_presenter.h"
 #include "ndlib/script/dc_script_loader.h"
 #include "ndlib/script/dc_symbol_registry.h"
+#include "ndlib/script/dc_task_graph.h"
 #include "ndlib/video/bsf_decoder.h"
 #include "ndlib/audio/xvag_stream.h"
 
@@ -148,6 +150,28 @@ public:
         native_log("[U2 Native Script] Loaded " + std::to_string(m_dc_script_packs.size())
                    + " DC00 packs (" + std::to_string(dc_scripts) + " ScriptCode entries, "
                    + std::to_string(u2_native_GetDcSymbolCount()) + " native C symbols)\n");
+
+        // 7. Load data-driven GameTaskGraph (tasks.bin) and walk boot sequence to main-menu
+        {
+            U2NativeTaskGraph task_graph;
+            if (u2_native_LoadTaskGraph("/app0/u2data/build/main/dc1/ps4/tasks.bin", &task_graph) &&
+                m_task_session.init(std::move(task_graph))) {
+                std::string boot_trace = m_task_session.current().root_name + "/" + m_task_session.current().subnode_name;
+                for (int hops = 0; hops < 8 && m_task_session.current().kind == U2NativeTaskKind::Intro; ++hops) {
+                    if (!m_task_session.advance()) break;
+                    boot_trace += " -> " + m_task_session.current().root_name + "/" + m_task_session.current().subnode_name;
+                }
+                native_log("[U2 Native TaskGraph] loaded " + std::to_string(m_task_session.graph().roots.size())
+                           + " roots, " + std::to_string(m_task_session.graph().chapters.size())
+                           + " chapters, " + std::to_string(m_task_session.graph().movies.size())
+                           + " movies; boot: " + boot_trace + "\n");
+            }
+            if (m_renderer && m_loading_screen.load(m_renderer)) {
+                native_log("[U2 Native Boot] Loaded bin.psarc boot1/coin.dds ("
+                           + std::to_string(m_loading_screen.frame_count()) + " frames)\n");
+            }
+        }
+
         native_log("[U2 Native] Boot sequence complete! Reached State 7 (MAIN MENU ACTIVE).\n");
 
         m_initialized = true;
@@ -1207,6 +1231,10 @@ private:
                 m_title_preview.update(dt_sec);
                 m_title_preview.draw(m_renderer);
             }
+            if (m_async_level_loading && m_loading_screen.ready()) {
+                const float load_sec = float(now_ticks - m_run_start_ticks) * 0.001f;
+                m_loading_screen.render(m_renderer, load_sec, false);
+            }
             if (!m_capture_attempted && SDL_GetTicks() - m_run_start_ticks >= 1800) {
                 m_capture_attempted=true;
                 const char *path=std::getenv("BB_NATIVE_CAPTURE");
@@ -1423,6 +1451,8 @@ private:
     std::string m_async_target_level;
     TemplePreview m_temple_preview;
     TitlePreview m_title_preview;
+    U2NativeTaskSession m_task_session;
+    U2NativeLoadingScreen m_loading_screen;
     std::vector<U2NativeDcScriptPack> m_dc_script_packs;
     std::vector<SDL_Gamepad *> m_gamepads;
     int m_stick_x{0};

@@ -96,3 +96,56 @@ bool u2_native_FindTaskByRestoreKey(const U2NativeTaskGraph &graph,
 std::vector<uint32_t> u2_native_NextTaskRootIds(const U2NativeTaskGraph &graph, uint32_t root_id);
 std::vector<uint32_t> u2_native_NextTaskSubnodeIds(const U2NativeTaskRoot &root, uint32_t subnode_id);
 std::vector<uint32_t> u2_native_PrevTaskSubnodeIds(const U2NativeTaskRoot &root, uint32_t subnode_id);
+
+enum class U2NativeTaskKind {
+    Intro,
+    Menu,
+    Movie,
+    Level,
+    Other,
+};
+
+struct U2NativeTaskCursor {
+    uint32_t root_id{0};
+    uint32_t subnode_id{0};
+    U2NativeTaskKind kind{U2NativeTaskKind::Other};
+    std::string root_name;
+    std::string subnode_name;
+    std::string world_name;
+    std::string script_name;
+    std::string level_name;
+    std::string spawn_name;
+    std::string movie_bsf_name;
+    uint32_t restore_task_key{0};
+    uint32_t chapter_number{0};
+};
+
+// Stateful progression controller driven purely by U2NativeTaskGraph (tasks.bin).
+class U2NativeTaskSession {
+public:
+    bool init(U2NativeTaskGraph graph);
+    bool is_ready() const noexcept { return m_ready; }
+    bool is_finished() const noexcept { return m_finished; }
+    const U2NativeTaskGraph &graph() const noexcept { return m_graph; }
+    const U2NativeTaskCursor &current() const noexcept { return m_cursor; }
+
+    // Advance to the next subnode (crossing into the next root when reaching END sentinel).
+    bool advance();
+
+    bool jump_to_root(std::string_view root_name);
+    bool jump_to_task(std::string_view root_name, std::string_view subnode_name);
+    bool jump_to_chapter(uint32_t chapter_number);
+    bool jump_to_restore_key(uint32_t restore_task_key);
+
+    // Virtual path to the .bsf movie when current().kind == Movie (empty otherwise).
+    std::string resolve_movie_virtual_path() const;
+
+private:
+    bool set_cursor(const U2NativeTaskRoot &root, const U2NativeTaskSubnode &node);
+    bool enter_root(uint32_t root_id);
+
+    U2NativeTaskGraph m_graph;
+    U2NativeTaskCursor m_cursor;
+    bool m_ready{false};
+    bool m_finished{false};
+};

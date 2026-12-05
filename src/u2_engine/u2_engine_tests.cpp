@@ -31,6 +31,7 @@
 #include "../u2_standalone/preview_lighting.h"
 #if defined(U2_STANDALONE)
 #include "../u2_standalone/ps4_shader_bridge.h"
+#include "../u2_standalone/boot_screen.h"
 #endif
 #include <cstdio>
 #include <filesystem>
@@ -8214,7 +8215,65 @@ extern "C" int u2_run_engine_unit_tests(uint8_t *real_image) {
             }
             U2_TEST_ASSERT(all_movies_resolve,
                            "C125 tasks.bin export 0xd6ecfddc lists 43 movies and every restore_task_key resolves to a graph subnode");
+
+            // C126: U2NativeTaskSession boot progression & chapter jumps (Palier 2)
+            U2NativeTaskSession session;
+            const bool init_ok = session.init(graph);
+            const auto c0 = session.current();
+            const bool adv1 = session.advance();
+            const auto c1 = session.current();
+            const bool adv2 = session.advance();
+            const auto c2 = session.current();
+            U2_TEST_ASSERT(init_ok && adv1 && adv2 &&
+                           c0.root_name == "pre-game" && c0.subnode_name == "introduction" && c0.kind == U2NativeTaskKind::Intro &&
+                           c1.root_name == "main-menu" && c1.subnode_name == "ndi" && c1.kind == U2NativeTaskKind::Intro &&
+                           c2.root_name == "main-menu" && c2.subnode_name == "menu" && c2.kind == U2NativeTaskKind::Menu &&
+                           c2.level_name == "menu",
+                           "C126 U2NativeTaskSession walks real boot path pre-game/introduction -> main-menu/ndi -> main-menu/menu");
+
+            const bool ch1_ok = session.jump_to_chapter(1);
+            const auto ch1 = session.current();
+            const std::string ch1_movie = session.resolve_movie_virtual_path();
+            const bool ch2_ok = session.jump_to_chapter(2);
+            const auto ch2 = session.current();
+            const bool bad_jumps_rejected = !session.jump_to_chapter(0) && !session.jump_to_chapter(99) &&
+                                            !session.jump_to_root("nonexistent-root");
+            U2_TEST_ASSERT(ch1_ok && ch2_ok && bad_jumps_rejected &&
+                           ch1.root_name == "train-wreck-first" && ch1.kind == U2NativeTaskKind::Movie &&
+                           ch1_movie == "/app0/u2data/build/main/movie1/ps4/intro-cliffhanger.bsf" &&
+                           ch2.root_name == "museum" && ch2.subnode_name == "museum-start" &&
+                           ch2.kind == U2NativeTaskKind::Level && ch2.level_name == "museum-sewer-start" &&
+                           ch2.spawn_name == "continue-player-start-1" && ch2.chapter_number == 2 &&
+                           session.current().subnode_id == ch2.subnode_id,
+                           "C126 U2NativeTaskSession resolves chapter movie .bsf paths, chapter spawns, and rejects invalid jumps");
         }
+
+#if defined(U2_STANDALONE)
+        // C126: PSARC extractor + DDS DXT1 decoder on real bin.psarc boot1/coin.dds & boot1/j1hd.dds
+        {
+            std::vector<uint8_t> dds, rgba;
+            uint32_t w = 0, h = 0;
+            U2_TEST_ASSERT(!u2::standalone::u2_native_ExtractPsarcEntry(nullptr, "boot1/coin.dds", &dds) &&
+                           !u2::standalone::u2_native_ExtractPsarcEntry("/app0/u2data/build/main/bin.psarc", "boot1/missing.dds", &dds) &&
+                           !u2::standalone::u2_native_DecodeDdsDxt1ToRgba(nullptr, 0, &w, &h, &rgba),
+                           "C126 PSARC/DDS boot screen loaders reject invalid/missing inputs");
+
+            if (u2::standalone::u2_native_ExtractPsarcEntry("/app0/u2data/build/main/bin.psarc", "boot1/coin.dds", &dds)) {
+                const bool decoded = u2::standalone::u2_native_DecodeDdsDxt1ToRgba(dds.data(), dds.size(), &w, &h, &rgba);
+                size_t non_black = 0;
+                for (size_t i = 0; i + 3 < rgba.size(); i += 4) {
+                    if (rgba[i] > 20 || rgba[i + 1] > 20 || rgba[i + 2] > 20) ++non_black;
+                }
+                std::vector<uint8_t> bg_dds, bg_rgba;
+                uint32_t bw = 0, bh = 0;
+                const bool bg_ok = u2::standalone::u2_native_ExtractPsarcEntry("/app0/u2data/build/main/bin.psarc", "boot1/j1hd.dds", &bg_dds) &&
+                                   u2::standalone::u2_native_DecodeDdsDxt1ToRgba(bg_dds.data(), bg_dds.size(), &bw, &bh, &bg_rgba);
+                U2_TEST_ASSERT(decoded && w == 4096 && h == 128 && rgba.size() == 4096u * 128u * 4u && non_black > 10000 &&
+                               bg_ok && bw == 1280 && bh == 720 && bg_rgba.size() == 1280u * 720u * 4u,
+                               "C126 bin.psarc extracts and decodes boot1/coin.dds (4096x128, 32 frames) and boot1/j1hd.dds (1280x720)");
+            }
+        }
+#endif
     }
 
     g_u2_image_base = saved_base;

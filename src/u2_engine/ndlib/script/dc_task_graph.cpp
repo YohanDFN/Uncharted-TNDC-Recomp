@@ -410,3 +410,187 @@ std::vector<uint32_t> u2_native_PrevTaskSubnodeIds(const U2NativeTaskRoot &root,
     }
     return prev;
 }
+
+namespace {
+
+bool is_movie_restore_key(const U2NativeTaskGraph &graph, uint32_t restore_key) {
+    if (restore_key == 0) return false;
+    for (const auto &mv : graph.movies) {
+        if (mv.restore_task_key == restore_key) return true;
+    }
+    return false;
+}
+
+std::string derive_movie_bsf_name(const U2NativeTaskSubnode &node) {
+    constexpr std::string_view kPrefix = "movie-";
+    if (node.name.size() > kPrefix.size() &&
+        std::string_view(node.name).substr(0, kPrefix.size()) == kPrefix) {
+        return node.name.substr(kPrefix.size()) + ".bsf";
+    }
+    return {};
+}
+
+U2NativeTaskKind classify_task(const U2NativeTaskGraph &graph,
+                               const U2NativeTaskRoot &root,
+                               const U2NativeTaskSubnode &node) {
+    if ((node.flags & kU2TaskFlagMenu) != 0 ||
+        (root.name == "main-menu" && node.level_name == "menu")) {
+        return U2NativeTaskKind::Menu;
+    }
+    if (is_movie_restore_key(graph, node.restore_task_key) ||
+        node.name.rfind("movie-", 0) == 0 ||
+        node.name.rfind("bonus-movie-", 0) == 0) {
+        return U2NativeTaskKind::Movie;
+    }
+    if (root.name == "pre-game" || (root.name == "main-menu" && node.level_name.empty())) {
+        return U2NativeTaskKind::Intro;
+    }
+    if (!node.level_name.empty()) {
+        return U2NativeTaskKind::Level;
+    }
+    return U2NativeTaskKind::Other;
+}
+
+uint32_t resolve_chapter_number(const U2NativeTaskGraph &graph, uint32_t root_id, uint32_t subnode_id) {
+    uint32_t current = 0;
+    for (const auto &r : graph.roots) {
+        for (const auto &n : r.subnodes) {
+            if (n.is_chapter_start()) ++current;
+            if (r.id == root_id && n.id == subnode_id) return current;
+        }
+    }
+    return 0;
+}
+
+} // namespace
+
+bool U2NativeTaskSession::set_cursor(const U2NativeTaskRoot &root, const U2NativeTaskSubnode &node) {
+    U2NativeTaskCursor cur;
+    cur.root_id = root.id;
+    cur.subnode_id = node.id;
+    cur.kind = classify_task(m_graph, root, node);
+    cur.root_name = root.name;
+    cur.subnode_name = node.name;
+    cur.world_name = root.world_name;
+    cur.script_name = root.script_name;
+    cur.level_name = node.level_name;
+    cur.spawn_name = node.spawn_name;
+    if (cur.kind == U2NativeTaskKind::Movie) {
+        cur.movie_bsf_name = derive_movie_bsf_name(node);
+    }
+    cur.restore_task_key = node.restore_task_key;
+    cur.chapter_number = resolve_chapter_number(m_graph, root.id, node.id);
+    m_cursor = std::move(cur);
+    m_ready = true;
+    m_finished = false;
+    return true;
+}
+
+bool U2NativeTaskSession::enter_root(uint32_t root_id) {
+    std::set<uint32_t> visited;
+    uint32_t cur_root_id = root_id;
+    while (cur_root_id != 0 && cur_root_id != kU2TaskGraphEndSentinel) {
+        if (!visited.insert(cur_root_id).second) return false;
+        const auto *root = u2_native_FindTaskRootById(m_graph, cur_root_id);
+        if (root && !root->subnodes.empty()) {
+            const auto first_ids = u2_native_NextTaskSubnodeIds(*root, kU2TaskGraphStartSentinel);
+            for (uint32_t nid : first_ids) {
+                if (const auto *node = u2_native_FindTaskSubnodeById(*root, nid)) {
+                    return set_cursor(*root, *node);
+                }
+            }
+            return set_cursor(*root, root->subnodes.front());
+        }
+        const auto next_roots = u2_native_NextTaskRootIds(m_graph, cur_root_id);
+        cur_root_id = next_roots.empty() ? 0 : next_roots.front();
+    }
+    m_finished = true;
+    return false;
+}
+
+bool U2NativeTaskSession::init(U2NativeTaskGraph graph) {
+    if (graph.roots.empty()) return false;
+    m_graph = std::move(graph);
+    m_cursor = {};
+    m_ready = false;
+    m_finished = false;
+    const auto start_roots = u2_native_NextTaskRootIds(m_graph, kU2TaskGraphStartSentinel);
+    if (!start_roots.empty() && enter_root(start_roots.front())) {
+        return true;
+    }
+    for (const auto &r : m_graph.roots) {
+        if (!r.subnodes.empty()) {
+            return set_cursor(r, r.subnodes.front());
+        }
+    }
+    return false;
+}
+
+bool U2NativeTaskSession::advance() {
+    if (!m_ready || m_finished) return false;
+    const auto *root = u2_native_FindTaskRootById(m_graph, m_cursor.root_id);
+    if (!root) return false;
+    const auto next_nodes = u2_native_NextTaskSubnodeIds(*root, m_cursor.subnode_id);
+    for (uint32_t nid : next_nodes) {
+        if (nid == kU2TaskGraphEndSentinel) {
+            const auto next_roots = u2_native_NextTaskRootIds(m_graph, root->id);
+            if (next_roots.empty()) {
+                m_finished = true;
+                return false;
+            }
+            return enter_root(next_roots.front());
+        }
+        if (const auto *node = u2_native_FindTaskSubnodeById(*root, nid)) {
+            return set_cursor(*root, *node);
+        }
+    }
+    const auto next_roots = u2_native_NextTaskRootIds(m_graph, root->id);
+    if (!next_roots.empty()) {
+        return enter_root(next_roots.front());
+    }
+    m_finished = true;
+    return false;
+}
+
+bool U2NativeTaskSession::jump_to_root(std::string_view root_name) {
+    if (!m_ready) return false;
+    const auto *root = u2_native_FindTaskRootByName(m_graph, root_name);
+    if (!root) return false;
+    return enter_root(root->id);
+}
+
+bool U2NativeTaskSession::jump_to_task(std::string_view root_name, std::string_view subnode_name) {
+    if (!m_ready) return false;
+    const auto *root = u2_native_FindTaskRootByName(m_graph, root_name);
+    if (!root) return false;
+    const auto *node = u2_native_FindTaskSubnodeByName(*root, subnode_name);
+    if (!node) return false;
+    return set_cursor(*root, *node);
+}
+
+bool U2NativeTaskSession::jump_to_chapter(uint32_t chapter_number) {
+    if (!m_ready || chapter_number == 0 || chapter_number > m_graph.chapters.size()) return false;
+    const auto &ch = m_graph.chapters[chapter_number - 1];
+    const auto *root = u2_native_FindTaskRootById(m_graph, ch.root_id);
+    if (!root) return false;
+    const auto *node = u2_native_FindTaskSubnodeById(*root, ch.subnode_id);
+    if (!node) return false;
+    return set_cursor(*root, *node);
+}
+
+bool U2NativeTaskSession::jump_to_restore_key(uint32_t restore_task_key) {
+    if (!m_ready || restore_task_key == 0) return false;
+    const U2NativeTaskRoot *root = nullptr;
+    const U2NativeTaskSubnode *node = nullptr;
+    if (!u2_native_FindTaskByRestoreKey(m_graph, restore_task_key, &root, &node) || !root || !node) {
+        return false;
+    }
+    return set_cursor(*root, *node);
+}
+
+std::string U2NativeTaskSession::resolve_movie_virtual_path() const {
+    if (!m_ready || m_cursor.kind != U2NativeTaskKind::Movie || m_cursor.movie_bsf_name.empty()) {
+        return {};
+    }
+    return std::string("/app0/u2data/build/main/movie1/ps4/") + m_cursor.movie_bsf_name;
+}
