@@ -23,6 +23,7 @@
 #include "ndlib/io/package_manager.h"
 #include "ndlib/script/dc_script_loader.h"
 #include "ndlib/script/dc_symbol_registry.h"
+#include "ndlib/script/dc_task_graph.h"
 #include "../u2_standalone/preview_clip.h"
 #include "../u2_standalone/particles_data.h"
 #include "../u2_standalone/preview_depth.h"
@@ -8134,6 +8135,85 @@ extern "C" int u2_run_engine_unit_tests(uint8_t *real_image) {
             U2_TEST_ASSERT(ra > 1.0f && ra < 1.5f && rb > 1.0f && rb < 1.5f &&
                            rd > 1.0f && rd < 1.5f && re > 0.8f && re < 1.5f,
                            "C124 orbisanim 0x041B predictive decoding restores ~1.25 deg/joint across all title-vine-d chains (incl. vine_a)");
+        }
+    }
+
+    // C125: Full data-driven GameTaskGraph parser from dc1/ps4/tasks.bin (Palier 1)
+    {
+        U2NativeTaskGraph sentinel;
+        sentinel.roots.push_back(U2NativeTaskRoot{0xdeadbeefu, "keep-me", 0, {}, 0, {}, {}, {}, {}});
+        const uint8_t bad_magic[0x40]{};
+        U2_TEST_ASSERT(!u2_native_ParseTaskGraph(nullptr, 0, &sentinel) &&
+                       !u2_native_ParseTaskGraph(bad_magic, sizeof(bad_magic), nullptr) &&
+                       !u2_native_ParseTaskGraph(bad_magic, sizeof(bad_magic), &sentinel) &&
+                       !u2_native_LoadTaskGraph("/app0/c125-missing-tasks.bin", &sentinel) &&
+                       sentinel.roots.size() == 1 && sentinel.roots[0].id == 0xdeadbeefu,
+                       "C125 GameTaskGraph rejects invalid/null/missing inputs and preserves output");
+
+        U2NativeTaskGraph graph;
+        if (u2_native_LoadTaskGraph("/app0/u2data/build/main/dc1/ps4/tasks.bin", &graph)) {
+            U2_TEST_ASSERT(graph.roots.size() == 24 && graph.root_edges.size() == 26 &&
+                           graph.roots[0].name == "pre-game" &&
+                           graph.roots[1].name == "main-menu" &&
+                           graph.roots[2].name == "online" &&
+                           graph.roots[3].name == "train-wreck-first" &&
+                           graph.roots[4].name == "museum" &&
+                           graph.roots[17].name == "shambhala" &&
+                           graph.roots[18].name == "end-game",
+                           "C125 real tasks.bin parses 24 ordered roots from START (pre-game -> main-menu -> ... -> end-game)");
+
+            const auto *pre_game = u2_native_FindTaskRootByName(graph, "pre-game");
+            const auto *main_menu = u2_native_FindTaskRootByName(graph, "main-menu");
+            const auto *museum = u2_native_FindTaskRootByName(graph, "museum");
+            const auto *bonus = u2_native_FindTaskRootByName(graph, "bonus-movies");
+            const auto pre_next = pre_game ? u2_native_NextTaskRootIds(graph, pre_game->id) : std::vector<uint32_t>{};
+            const auto menu_start_next = main_menu ? u2_native_NextTaskSubnodeIds(*main_menu, kU2TaskGraphStartSentinel) : std::vector<uint32_t>{};
+            const auto *ndi_node = main_menu ? u2_native_FindTaskSubnodeByName(*main_menu, "ndi") : nullptr;
+            const auto *menu_node = main_menu ? u2_native_FindTaskSubnodeByName(*main_menu, "menu") : nullptr;
+            const auto ndi_next = (main_menu && ndi_node) ? u2_native_NextTaskSubnodeIds(*main_menu, ndi_node->id) : std::vector<uint32_t>{};
+            U2_TEST_ASSERT(pre_game && main_menu && museum && bonus &&
+                           pre_game->subnodes.size() == 1 && pre_game->subnodes[0].name == "introduction" &&
+                           pre_next.size() == 1 && pre_next[0] == main_menu->id &&
+                           main_menu->subnodes.size() == 2 &&
+                           ndi_node && menu_node &&
+                           menu_start_next.size() == 1 && menu_start_next[0] == ndi_node->id &&
+                           ndi_next.size() == 1 && ndi_next[0] == menu_node->id &&
+                           menu_node->level_name == "menu" &&
+                           (menu_node->flags & kU2TaskFlagMenu) != 0 &&
+                           museum->world_name == "world-museum" &&
+                           museum->script_name == "ss-museum" &&
+                           museum->subnodes.size() == 34 &&
+                           museum->ordered_subnode_ids.size() == 34 &&
+                           bonus->subnodes.size() == 8 &&
+                           bonus->subnodes[0].name == "bonus-movie-1" &&
+                           bonus->subnodes[7].name == "bonus-movie-8",
+                           "C125 tasks.bin resolves pre-game/introduction, main-menu/ndi->menu, museum metadata, and bonus-movies chain");
+
+            U2_TEST_ASSERT(graph.chapters.size() == 26 &&
+                           graph.chapters[0].chapter_number == 1 &&
+                           graph.chapters[0].title_string_name == "U2_TASK_TITLE_1" &&
+                           graph.chapters[0].root_name == "train-wreck-first" &&
+                           graph.chapters[1].chapter_number == 2 &&
+                           graph.chapters[1].root_name == "museum" &&
+                           graph.chapters[1].subnode_name == "museum-start" &&
+                           graph.chapters[1].level_name == "museum-sewer-start" &&
+                           graph.chapters[1].spawn_name == "continue-player-start-1" &&
+                           graph.chapters[25].chapter_number == 26 &&
+                           graph.chapters[25].title_string_name == "U2_TASK_TITLE_26" &&
+                           graph.chapters[25].root_name == "shambhala",
+                           "C125 tasks.bin extracts all 26 ordered campaign chapters with zone and spawn metadata");
+
+            bool all_movies_resolve = (graph.movies.size() == 43);
+            for (const auto &mv : graph.movies) {
+                const U2NativeTaskRoot *mr = nullptr;
+                const U2NativeTaskSubnode *mn = nullptr;
+                if (mv.name.empty() || !u2_native_FindTaskByRestoreKey(graph, mv.restore_task_key, &mr, &mn) || !mr || !mn) {
+                    all_movies_resolve = false;
+                    break;
+                }
+            }
+            U2_TEST_ASSERT(all_movies_resolve,
+                           "C125 tasks.bin export 0xd6ecfddc lists 43 movies and every restore_task_key resolves to a graph subnode");
         }
     }
 
