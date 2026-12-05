@@ -8222,14 +8222,30 @@ extern "C" int u2_run_engine_unit_tests(uint8_t *real_image) {
             const auto c0 = session.current();
             const bool adv1 = session.advance();
             const auto c1 = session.current();
+            const std::string ndi_bsf = session.resolve_movie_virtual_path();
+            const std::string ndi_xvag = session.resolve_movie_audio_virtual_path();
             const bool adv2 = session.advance();
             const auto c2 = session.current();
             U2_TEST_ASSERT(init_ok && adv1 && adv2 &&
                            c0.root_name == "pre-game" && c0.subnode_name == "introduction" && c0.kind == U2NativeTaskKind::Intro &&
                            c1.root_name == "main-menu" && c1.subnode_name == "ndi" && c1.kind == U2NativeTaskKind::Intro &&
+                           ndi_bsf == "/app0/shareddata/movies/ps4/sce-ndi-logos.bsf" &&
+                           ndi_xvag == "/app0/shareddata/sound/sce-ndi-logos.xvag" &&
                            c2.root_name == "main-menu" && c2.subnode_name == "menu" && c2.kind == U2NativeTaskKind::Menu &&
                            c2.level_name == "menu",
-                           "C126 U2NativeTaskSession walks real boot path pre-game/introduction -> main-menu/ndi -> main-menu/menu");
+                           "C126 U2NativeTaskSession walks real boot path pre-game/introduction -> main-menu/ndi (sce-ndi-logos) -> main-menu/menu");
+
+            {
+                u2::engine::BsfVideoDecoder ndi_dec;
+                u2::engine::XvagStreamDecoder ndi_aud;
+                std::vector<uint8_t> ndi_rgba;
+                if (ndi_dec.open(ndi_bsf.c_str())) {
+                    const bool frame_ok = ndi_dec.next_frame(ndi_rgba) && ndi_dec.width() > 0 && ndi_dec.height() > 0;
+                    const bool aud_ok = ndi_aud.open(ndi_xvag.c_str());
+                    U2_TEST_ASSERT(frame_ok && aud_ok,
+                                   "C126b real sce-ndi-logos.bsf + sce-ndi-logos.xvag decode cleanly for main-menu/ndi intro");
+                }
+            }
 
             const bool ch1_ok = session.jump_to_chapter(1);
             const auto ch1 = session.current();

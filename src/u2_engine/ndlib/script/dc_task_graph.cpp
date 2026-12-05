@@ -589,8 +589,20 @@ bool U2NativeTaskSession::jump_to_restore_key(uint32_t restore_task_key) {
 }
 
 std::string U2NativeTaskSession::resolve_movie_virtual_path() const {
-    if (!m_ready || m_cursor.kind != U2NativeTaskKind::Movie || m_cursor.movie_bsf_name.empty()) {
+    if (!m_ready) return {};
+    if (m_cursor.kind == U2NativeTaskKind::Intro && m_cursor.subnode_name == "ndi") {
+        return "/app0/shareddata/movies/ps4/sce-ndi-logos.bsf";
+    }
+    if (m_cursor.kind != U2NativeTaskKind::Movie || m_cursor.movie_bsf_name.empty()) {
         return {};
     }
     return std::string("/app0/u2data/build/main/movie1/ps4/") + m_cursor.movie_bsf_name;
+}
+
+std::string U2NativeTaskSession::resolve_movie_audio_virtual_path() const {
+    if (!m_ready) return {};
+    if (m_cursor.kind == U2NativeTaskKind::Intro && m_cursor.subnode_name == "ndi") {
+        return "/app0/shareddata/sound/sce-ndi-logos.xvag";
+    }
+    return {};
 }

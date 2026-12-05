@@ -28,6 +28,17 @@ Relier le démarrage du port natif au graphe de tasks extrait en `C125` (`tasks.
   - `[U2 Native TaskGraph] loaded 24 roots, 26 chapters, 43 movies; boot: pre-game/introduction -> main-menu/ndi -> main-menu/menu`
   - `[U2 Native Boot] Loaded bin.psarc boot1/coin.dds (32 frames)`
 
-## Limites & prochaine étape
-- Les nœuds `pre-game/introduction` et `main-menu/ndi` sont aujourd'hui traversés automatiquement au boot (le logo Naughty Dog 3D/vidéo dédié n'est pas encore joué en plein écran).
-- **Prochaine étape (Palier 3 — `C127`)** : scène multi-PAK générique (`GenericLevelScene`) et cycle de vie VRAM Vulkan propre pour charger n'importe quelle zone référencée par `U2NativeTaskGraph` (pas seulement `menu-temple`).
+## Mise à jour `C126b` — Intro `sce-ndi-logos.bsf` + écran de chargement initial asynchrone
+- **Assets réels identifiés dans `shareddata/`** :
+  - `/app0/shareddata/movies/ps4/sce-ndi-logos.bsf` (0,12 Mo, H.264 `.bsf` des logos SCE + Naughty Dog)
+  - `/app0/shareddata/sound/sce-ndi-logos.xvag` (0,50 Mo, piste audio associée)
+- **Intégration interactive (`engine_context.h`)** :
+  - En lancement interactif (hors runs automatisés/captures), `menu-temple` charge désormais en **asynchrone** sur `JobLane::IoStreaming` dès l'ouverture de la fenêtre.
+  - En parallèle, `main-menu/ndi` joue réellement `sce-ndi-logos.bsf` + `sce-ndi-logos.xvag` en plein écran (skippable à tout moment).
+  - Si `menu-temple` charge encore après/sans la vidéo d'intro, la fenêtre affiche immédiatement le vrai écran de chargement PS4 (`boot1/j1hd.dds` + `boot1/coin.dds` 32 frames tournant en bas à droite), puis bascule automatiquement vers `main-menu/menu` une fois prêt.
+- **Validation `C126b`** :
+  - `.\scratch\build_msys2.ps1 -Target Native -Deploy` (`-Wall -Wextra -Werror`) : OK.
+  - `.\scratch\run_native_test.ps1` (`out/test-runs/native-h5toci3r/runtime.log`) : **`1251/1251 PASS`** (dont décodage réel `sce-ndi-logos.bsf` + `sce-ndi-logos.xvag`).
+
+## Prochaine étape
+- **Palier 3 (`C127`)** : scène multi-PAK générique (`GenericLevelScene`) et cycle de vie VRAM Vulkan propre pour charger n'importe quelle zone référencée par `U2NativeTaskGraph` (pas seulement `menu-temple`).

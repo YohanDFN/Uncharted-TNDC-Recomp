@@ -180,11 +180,56 @@ public:
 
     void run_loop(int timeout_seconds = 0) {
         const char *level_env = std::getenv("BB_NATIVE_LEVEL");
+        const char *capture_env = std::getenv("BB_NATIVE_CAPTURE");
+        const char *capture_page_env = std::getenv("BB_NATIVE_CAPTURE_PAGE");
+        const char *skip_intro_env = std::getenv("BB_NATIVE_SKIP_INTRO");
+        const bool automated_run = (timeout_seconds > 0) ||
+            (capture_env && *capture_env) ||
+            (capture_page_env && *capture_page_env) ||
+            (level_env && *level_env) ||
+            (skip_intro_env && std::strcmp(skip_intro_env, "1") == 0);
         const char *scene_pkg = (level_env && *level_env) ? level_env : "menu-temple";
         std::string active_level = scene_pkg;
         m_active_level_name = active_level;
         const bool is_menu_temple = std::strcmp(scene_pkg, "menu-temple") == 0;
-        if (m_temple_preview.load(m_renderer, scene_pkg)) {
+        const bool async_boot_menu = (!automated_run && is_menu_temple && m_window && m_renderer);
+        if (async_boot_menu) {
+            SDL_SetRenderLogicalPresentation(m_renderer, 1920, 1080, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+            m_async_level_loading = true;
+            m_async_target_level = scene_pkg;
+            native_log("[U2 Native Boot] Async loading menu-temple behind intro/loading screen...\n");
+            m_job_system.submit(u2::engine::JobLane::IoStreaming, u2::engine::JobPriority::High, "async-boot-menu",
+                [this]() {
+                    auto prep = std::make_shared<TemplePreview::PreparedLevel>();
+                    const bool ok = TemplePreview::prepare_level("menu-temple", prep.get());
+                    m_job_system.enqueue_main_thread([this, prep, ok]() {
+                        m_async_level_loading = false;
+                        m_async_target_level.clear();
+                        if (ok && m_temple_preview.commit_prepared_level(m_renderer, std::move(*prep))) {
+                            if (!m_title_preview.load(m_renderer)) {
+                                native_log("[U2 Native Title] original logo unavailable; keeping geometry preview.\n");
+                            }
+                            if (!m_video_playing) {
+                                start_music_for_level("menu-temple");
+                            }
+                            native_log("[U2 Native Boot] menu-temple ready (main-menu/menu active)\n");
+                        } else {
+                            native_log("[U2 Native Boot] Async menu-temple load failed.\n");
+                        }
+                    });
+                });
+            // Play real SCE + Naughty Dog intro video from main-menu/ndi while menu-temple loads in background.
+            if (m_task_session.is_ready()) {
+                U2NativeTaskSession intro_probe = m_task_session;
+                if (intro_probe.jump_to_task("main-menu", "ndi")) {
+                    const std::string intro_bsf = intro_probe.resolve_movie_virtual_path();
+                    const std::string intro_xvag = intro_probe.resolve_movie_audio_virtual_path();
+                    if (!intro_bsf.empty()) {
+                        start_movie(intro_bsf, intro_xvag.empty() ? nullptr : intro_xvag.c_str());
+                    }
+                }
+            }
+        } else if (m_temple_preview.load(m_renderer, scene_pkg)) {
             native_log(std::string("[U2 Native] Previewing real ") + scene_pkg + " opaque surfaces with depth from the start camera.\n");
             if (m_renderer) SDL_SetRenderLogicalPresentation(m_renderer,1920,1080,SDL_LOGICAL_PRESENTATION_LETTERBOX);
             if (!is_menu_temple) {
@@ -1248,6 +1293,12 @@ private:
             SDL_RenderPresent(m_renderer);
             return;
         }
+        if (m_loading_screen.ready()) {
+            const float load_sec = float(now_ticks - m_run_start_ticks) * 0.001f;
+            m_loading_screen.render(m_renderer, load_sec, true);
+            SDL_RenderPresent(m_renderer);
+            return;
+        }
         SDL_SetRenderDrawColor(m_renderer, 10, 10, 15, 255);
         SDL_RenderClear(m_renderer);
 
@@ -1305,7 +1356,7 @@ private:
         }
     }
 
-    bool start_movie(const std::string &name) {
+    bool start_movie(const std::string &name, const char *audio_override = nullptr) {
         stop_movie(false);
         if (!m_renderer || name.empty()) return false;
         std::string path = name;
@@ -1328,7 +1379,10 @@ private:
         SDL_UpdateTexture(m_video_texture, nullptr, m_video_rgba.data(), m_video_decoder.width() * 4);
         m_video_accum_sec = 0.0;
         m_video_playing = true;
-        if (const char *movie_audio = u2::engine::u2_native_ResolveMovieAudioPath(path.c_str())) {
+        const char *movie_audio = (audio_override && audio_override[0])
+            ? audio_override
+            : u2::engine::u2_native_ResolveMovieAudioPath(path.c_str());
+        if (movie_audio) {
             start_music(movie_audio, false);
         }
         native_log("[U2 Native Video] playing '" + path + "' (" + std::to_string(m_video_decoder.width()) + "x" +

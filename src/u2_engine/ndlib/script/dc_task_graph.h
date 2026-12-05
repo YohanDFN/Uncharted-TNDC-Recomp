@@ -137,8 +137,10 @@ public:
     bool jump_to_chapter(uint32_t chapter_number);
     bool jump_to_restore_key(uint32_t restore_task_key);
 
-    // Virtual path to the .bsf movie when current().kind == Movie (empty otherwise).
+    // Virtual path to the .bsf movie when current() has an associated video (e.g. Movie or main-menu/ndi).
     std::string resolve_movie_virtual_path() const;
+    // Virtual path to the .xvag audio when current() has an explicit intro audio track (e.g. main-menu/ndi).
+    std::string resolve_movie_audio_virtual_path() const;
 
 private:
     bool set_cursor(const U2NativeTaskRoot &root, const U2NativeTaskSubnode &node);
