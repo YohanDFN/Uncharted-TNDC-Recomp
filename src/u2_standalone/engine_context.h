@@ -630,24 +630,24 @@ public:
             if (m_video_playing) {
                 update_movie(dt);
             } else if (m_pending_boot_menu) {
-                if (m_boot_loading_shown_ticks == 0) {
-                    m_boot_loading_shown_ticks = now_ticks;
+                // Present the real black + spinning coin loading frame immediately before
+                // committing the prepared GPU/menu resources (zero artificial delay).
+                if (m_loading_screen.ready()) {
+                    const float load_sec = float(now_ticks - m_run_start_ticks) * 0.001f;
+                    m_loading_screen.render(m_renderer, load_sec, true);
+                    SDL_RenderPresent(m_renderer);
                 }
-                // Let the real loading screen (boot1/j1hd.dds + spinning boot1/coin.dds)
-                // animate visibly before blocking briefly for the GPU/menu commit.
-                if (now_ticks - m_boot_loading_shown_ticks >= 900) {
-                    auto prep = std::move(m_pending_boot_menu);
-                    m_async_level_loading = false;
-                    m_async_target_level.clear();
-                    if (m_temple_preview.commit_prepared_level(m_renderer, std::move(*prep))) {
-                        if (!m_title_preview.load(m_renderer)) {
-                            native_log("[U2 Native Title] original logo unavailable; keeping geometry preview.\n");
-                        }
-                        start_music_for_level("menu-temple");
-                        native_log("[U2 Native Boot] menu-temple ready (main-menu/menu active)\n");
-                    } else {
-                        native_log("[U2 Native Boot] Async menu-temple commit failed.\n");
+                auto prep = std::move(m_pending_boot_menu);
+                m_async_level_loading = false;
+                m_async_target_level.clear();
+                if (m_temple_preview.commit_prepared_level(m_renderer, std::move(*prep))) {
+                    if (!m_title_preview.load(m_renderer)) {
+                        native_log("[U2 Native Title] original logo unavailable; keeping geometry preview.\n");
                     }
+                    start_music_for_level("menu-temple");
+                    native_log("[U2 Native Boot] menu-temple ready (main-menu/menu active)\n");
+                } else {
+                    native_log("[U2 Native Boot] Async menu-temple commit failed.\n");
                 }
             } else if (m_temple_preview.ready() && !m_title_visible) {
                 const bool *keys = SDL_GetKeyboardState(nullptr);
@@ -1532,7 +1532,6 @@ private:
     bool m_async_level_loading{false};
     std::string m_async_target_level;
     std::shared_ptr<TemplePreview::PreparedLevel> m_pending_boot_menu;
-    uint64_t m_boot_loading_shown_ticks{0};
     TemplePreview m_temple_preview;
     TitlePreview m_title_preview;
     U2NativeTaskSession m_task_session;

@@ -230,16 +230,14 @@ inline bool u2_native_DecodeDdsDxt1ToRgba(const uint8_t *dds,
 }
 
 // Native loading screen backed by bin.psarc boot1/coin.dds (32x 128x128 spinning dagger/coin)
-// and optional boot1/j1hd.dds backdrop.
+// rendered over a black screen (matching PS4 loading transitions without assumed backdrops).
 class U2NativeLoadingScreen {
 public:
     ~U2NativeLoadingScreen() { reset(); }
 
     void reset() {
         if (m_coin_tex) { SDL_DestroyTexture(m_coin_tex); m_coin_tex = nullptr; }
-        if (m_backdrop_tex) { SDL_DestroyTexture(m_backdrop_tex); m_backdrop_tex = nullptr; }
         m_coin_w = m_coin_h = m_frame_count = 0;
-        m_backdrop_w = m_backdrop_h = 0;
     }
 
     bool load(SDL_Renderer *renderer,
@@ -265,34 +263,17 @@ public:
         m_coin_w = w;
         m_coin_h = h;
         m_frame_count = w / h;
-
-        // Optional journal backdrop (boot1/j1hd.dds)
-        std::vector<uint8_t> bg_dds, bg_rgba;
-        uint32_t bw = 0, bh = 0;
-        if (u2_native_ExtractPsarcEntry(bin_psarc_path, "boot1/j1hd.dds", &bg_dds) &&
-            u2_native_DecodeDdsDxt1ToRgba(bg_dds.data(), bg_dds.size(), &bw, &bh, &bg_rgba)) {
-            m_backdrop_tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, int(bw), int(bh));
-            if (m_backdrop_tex) {
-                SDL_UpdateTexture(m_backdrop_tex, nullptr, bg_rgba.data(), int(bw * 4u));
-                m_backdrop_w = bw;
-                m_backdrop_h = bh;
-            }
-        }
         return true;
     }
 
     bool ready() const noexcept { return m_coin_tex != nullptr && m_frame_count > 0; }
     uint32_t frame_count() const noexcept { return m_frame_count; }
 
-    void render(SDL_Renderer *renderer, float elapsed_sec, bool draw_backdrop) const {
+    void render(SDL_Renderer *renderer, float elapsed_sec, bool clear_black) const {
         if (!renderer || !ready()) return;
-        if (draw_backdrop) {
+        if (clear_black) {
             SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
             SDL_RenderClear(renderer);
-            if (m_backdrop_tex) {
-                const SDL_FRect dst{0.0f, 0.0f, 1920.0f, 1080.0f};
-                SDL_RenderTexture(renderer, m_backdrop_tex, nullptr, &dst);
-            }
         }
         const uint32_t frame = uint32_t(elapsed_sec * 24.0f) % m_frame_count;
         const SDL_FRect src{float(frame * m_coin_h), 0.0f, float(m_coin_h), float(m_coin_h)};
@@ -302,12 +283,9 @@ public:
 
 private:
     SDL_Texture *m_coin_tex{nullptr};
-    SDL_Texture *m_backdrop_tex{nullptr};
     uint32_t m_coin_w{0};
     uint32_t m_coin_h{0};
     uint32_t m_frame_count{0};
-    uint32_t m_backdrop_w{0};
-    uint32_t m_backdrop_h{0};
 };
 
 } // namespace u2::standalone
